@@ -6,9 +6,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.deskhub.dto.BookingDetailResult;
+import com.deskhub.dto.ExtendBookingResult;
 import com.deskhub.exception.ApiException;
 import com.deskhub.model.Booking;
 import com.deskhub.model.BookingStatus;
+import com.deskhub.model.ExtensionLog;
 import com.deskhub.model.Zone;
 import com.deskhub.model.ZoneType;
 import com.deskhub.service.BookingService;
@@ -19,6 +22,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(BookingController.class)
@@ -98,5 +102,75 @@ class BookingControllerTest {
     mockMvc.perform(post("/api/bookings/2/checkin"))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.error").value("Ngày hiện tại không nằm trong thời gian thuê của đơn"));
+  }
+
+  @Test
+  void extendBooking_returns200WithFeeAndHistory() throws Exception {
+    Booking booking = new Booking();
+    booking.setId(3L);
+    booking.setStatus(BookingStatus.ACTIVE);
+    booking.setEndDate(LocalDate.of(2026, 12, 17));
+    booking.setExtensionCount(1);
+    booking.setExtensionFee(300000);
+
+    ExtensionLog log = new ExtensionLog();
+    log.setId(1L);
+    log.setBooking(booking);
+    log.setOldEndDate(LocalDate.of(2026, 12, 16));
+    log.setNewEndDate(LocalDate.of(2026, 12, 17));
+    log.setExtraDays(1);
+    log.setFee(300000);
+    log.setCreatedAt(LocalDate.of(2026, 12, 15));
+
+    when(bookingService.extendBooking(3L, 1))
+        .thenReturn(new ExtendBookingResult(booking, 300000, List.of(log)));
+
+    mockMvc.perform(post("/api/bookings/3/extend")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"extraDays\": 1}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.booking.id").value(3))
+        .andExpect(jsonPath("$.fee").value(300000))
+        .andExpect(jsonPath("$.history[0].bookingId").value(3))
+        .andExpect(jsonPath("$.history[0].extraDays").value(1));
+  }
+
+  @Test
+  void extendBooking_rejectsDecimalAndStringExtraDaysWith400() throws Exception {
+    when(bookingService.extendBooking(1L, null))
+        .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "Số ngày gia hạn phải là số nguyên từ 1 đến 10"));
+
+    mockMvc.perform(post("/api/bookings/1/extend")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"extraDays\": 2.5}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("Số ngày gia hạn phải là số nguyên từ 1 đến 10"));
+
+    mockMvc.perform(post("/api/bookings/1/extend")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"extraDays\": \"3\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("Số ngày gia hạn phải là số nguyên từ 1 đến 10"));
+  }
+
+  @Test
+  void getBookingDetail_returns200WithHistory() throws Exception {
+    Booking booking = new Booking();
+    booking.setId(3L);
+    booking.setCustomerName("Pham Gia Huy");
+
+    ExtensionLog log = new ExtensionLog();
+    log.setId(1L);
+    log.setBooking(booking);
+    log.setExtraDays(1);
+    log.setFee(300000);
+
+    when(bookingService.getBookingDetail(3L))
+        .thenReturn(new BookingDetailResult(booking, List.of(log)));
+
+    mockMvc.perform(get("/api/bookings/3"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.booking.id").value(3))
+        .andExpect(jsonPath("$.history[0].fee").value(300000));
   }
 }

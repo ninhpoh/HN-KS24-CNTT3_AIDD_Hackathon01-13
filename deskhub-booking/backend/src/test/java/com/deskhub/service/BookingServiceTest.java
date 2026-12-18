@@ -3,15 +3,20 @@ package com.deskhub.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.deskhub.dto.BookingDetailResult;
+import com.deskhub.dto.ExtendBookingResult;
 import com.deskhub.exception.ApiException;
 import com.deskhub.model.Booking;
 import com.deskhub.model.BookingStatus;
+import com.deskhub.model.ExtensionLog;
 import com.deskhub.model.Zone;
 import com.deskhub.model.ZoneType;
 import com.deskhub.repository.BookingRepository;
+import com.deskhub.repository.ExtensionLogRepository;
 import com.deskhub.repository.ZoneRepository;
 import java.time.LocalDate;
 import java.util.List;
@@ -32,6 +37,9 @@ class BookingServiceTest {
   @Mock
   private ZoneRepository zoneRepository;
 
+  @Mock
+  private ExtensionLogRepository extensionLogRepository;
+
   private BookingService bookingService;
 
   private Zone openZone;
@@ -40,7 +48,7 @@ class BookingServiceTest {
 
   @BeforeEach
   void setUp() {
-    bookingService = new BookingService(bookingRepository, zoneRepository, "2026-12-15");
+    bookingService = new BookingService(bookingRepository, zoneRepository, extensionLogRepository, "2026-12-15");
 
     openZone = new Zone();
     openZone.setId(1L);
@@ -187,5 +195,207 @@ class BookingServiceTest {
 
     ApiException ex = assertThrows(ApiException.class, () -> bookingService.checkInBooking(10L));
     assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+  }
+
+  @Test
+  void extendBooking_oneDaySucceedsAtFullRateAndSavesLog() {
+    Booking b = makeBooking(3L, privateZone, "Pham Gia Huy", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 16));
+    when(bookingRepository.findById(3L)).thenReturn(Optional.of(b));
+    when(bookingRepository.findByStatusIn(List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE)))
+        .thenReturn(List.of(b));
+    when(bookingRepository.findByZoneIdAndStatusIn(privateZone.getId(),
+        List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE))).thenReturn(List.of(b));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.save(any(ExtensionLog.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    ExtensionLog savedLog = new ExtensionLog();
+    savedLog.setBooking(b);
+    savedLog.setOldEndDate(LocalDate.of(2026, 12, 16));
+    savedLog.setNewEndDate(LocalDate.of(2026, 12, 17));
+    savedLog.setExtraDays(1);
+    savedLog.setFee(300000);
+    savedLog.setCreatedAt(LocalDate.of(2026, 12, 15));
+    when(extensionLogRepository.findByBookingIdOrderByIdAsc(3L)).thenReturn(List.of(savedLog));
+
+    ExtendBookingResult result = bookingService.extendBooking(3L, 1);
+
+    assertEquals(300000, result.fee());
+    assertEquals(LocalDate.of(2026, 12, 17), result.booking().getEndDate());
+    assertEquals(1, result.booking().getExtensionCount());
+    assertEquals(300000, result.booking().getExtensionFee());
+    assertEquals(300000, privateZone.getDailyRate());
+    assertEquals(1, result.history().size());
+    verify(extensionLogRepository).save(any(ExtensionLog.class));
+  }
+
+  @Test
+  void extendBooking_fiveDaysSucceedsAtFullRate() {
+    Booking b = makeBooking(10L, openZone, "Ngo Bao Chau", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 18));
+    when(bookingRepository.findById(10L)).thenReturn(Optional.of(b));
+    when(bookingRepository.findByStatusIn(List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE)))
+        .thenReturn(List.of(b));
+    when(bookingRepository.findByZoneIdAndStatusIn(openZone.getId(),
+        List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE))).thenReturn(List.of(b));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.save(any(ExtensionLog.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.findByBookingIdOrderByIdAsc(10L)).thenReturn(List.of());
+
+    ExtendBookingResult result = bookingService.extendBooking(10L, 5);
+
+    assertEquals(500000, result.fee());
+    assertEquals(LocalDate.of(2026, 12, 23), result.booking().getEndDate());
+    assertEquals(100000, openZone.getDailyRate());
+  }
+
+  @Test
+  void extendBooking_eightDaysApplies70PercentFromDaySixWithoutMutatingZone() {
+    Booking b = makeBooking(11L, quietZone, "Ly Hoang Yen", BookingStatus.RESERVED,
+        LocalDate.of(2026, 12, 16), LocalDate.of(2026, 12, 19));
+    when(bookingRepository.findById(11L)).thenReturn(Optional.of(b));
+    when(bookingRepository.findByStatusIn(List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE)))
+        .thenReturn(List.of(b));
+    when(bookingRepository.findByZoneIdAndStatusIn(quietZone.getId(),
+        List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE))).thenReturn(List.of(b));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.save(any(ExtensionLog.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.findByBookingIdOrderByIdAsc(11L)).thenReturn(List.of());
+
+    ExtendBookingResult result = bookingService.extendBooking(11L, 8);
+
+    // 5 * 180000 + 3 * round(180000 * 0.7) = 900000 + 3 * 126000 = 1278000
+    assertEquals(1278000, result.fee());
+    assertEquals(LocalDate.of(2026, 12, 27), result.booking().getEndDate());
+    assertEquals(180000, quietZone.getDailyRate());
+  }
+
+  @Test
+  void extendBooking_invalidExtraDaysThrows400() {
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.extendBooking(1L, null)).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.extendBooking(1L, 0)).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.extendBooking(1L, 11)).getStatus());
+  }
+
+  @Test
+  void extendBooking_notFoundThrows404() {
+    when(bookingRepository.findById(999L)).thenReturn(Optional.empty());
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.extendBooking(999L, 1));
+    assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
+  }
+
+  @Test
+  void extendBooking_cancelledOrCompletedThrows409() {
+    Booking cancelled = makeBooking(12L, quietZone, "Ly Hoang Yen", BookingStatus.CANCELLED,
+        LocalDate.of(2026, 12, 20), LocalDate.of(2026, 12, 31));
+    when(bookingRepository.findById(12L)).thenReturn(Optional.of(cancelled));
+
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.extendBooking(12L, 1));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+  }
+
+  @Test
+  void extendBooking_overdueBookingThrows409() {
+    Booking overdue = makeBooking(5L, openZone, "Vo Lan Chi", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 8), LocalDate.of(2026, 12, 14));
+    when(bookingRepository.findById(5L)).thenReturn(Optional.of(overdue));
+
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.extendBooking(5L, 1));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+  }
+
+  @Test
+  void extendBooking_maxThreeExtensionsThrows409() {
+    Booking maxed = makeBooking(9L, privateZone, "Dang Quang Vinh", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 11), LocalDate.of(2026, 12, 18));
+    maxed.setExtensionCount(3);
+    when(bookingRepository.findById(9L)).thenReturn(Optional.of(maxed));
+
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.extendBooking(9L, 1));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+  }
+
+  @Test
+  void extendBooking_exceeding20TotalDaysAcrossActiveBookingsThrows409() {
+    Booking b1 = makeBooking(1L, openZone, "Nguyen Minh Anh", BookingStatus.RESERVED,
+        LocalDate.of(2026, 12, 15), LocalDate.of(2026, 12, 19)); // 5 days
+    Booking b7 = makeBooking(7L, openZone, "  nguyen minh anh ", BookingStatus.RESERVED,
+        LocalDate.of(2026, 12, 22), LocalDate.of(2026, 12, 31)); // 10 days -> total 15 days
+    when(bookingRepository.findById(1L)).thenReturn(Optional.of(b1));
+    when(bookingRepository.findByStatusIn(List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE)))
+        .thenReturn(List.of(b1, b7));
+
+    // +6 days -> 21 days > 20
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.extendBooking(1L, 6));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+  }
+
+  @Test
+  void extendBooking_ignoresCancelledAndCompletedBookingsFor20DayLimit() {
+    Booking b11 = makeBooking(11L, quietZone, "Ly Hoang Yen", BookingStatus.RESERVED,
+        LocalDate.of(2026, 12, 16), LocalDate.of(2026, 12, 19)); // 4 days
+    // Even if findByStatusIn only returns RESERVED/ACTIVE, verify CANCELLED/COMPLETED aren't counted
+    when(bookingRepository.findById(11L)).thenReturn(Optional.of(b11));
+    when(bookingRepository.findByStatusIn(List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE)))
+        .thenReturn(List.of(b11));
+    when(bookingRepository.findByZoneIdAndStatusIn(quietZone.getId(),
+        List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE))).thenReturn(List.of(b11));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.save(any(ExtensionLog.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(extensionLogRepository.findByBookingIdOrderByIdAsc(11L)).thenReturn(List.of());
+
+    ExtendBookingResult result = bookingService.extendBooking(11L, 8); // 4 + 8 = 12 <= 20
+
+    assertEquals(LocalDate.of(2026, 12, 27), result.booking().getEndDate());
+  }
+
+  @Test
+  void extendBooking_zoneFullOnAddedDayThrows409WithoutSavingLog() {
+    Booking b3 = makeBooking(3L, privateZone, "Pham Gia Huy", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 16));
+    Booking b4 = makeBooking(4L, privateZone, "Le Thu Ha", BookingStatus.RESERVED,
+        LocalDate.of(2026, 12, 18), LocalDate.of(2026, 12, 22));
+    when(bookingRepository.findById(3L)).thenReturn(Optional.of(b3));
+    when(bookingRepository.findByStatusIn(List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE)))
+        .thenReturn(List.of(b3, b4));
+    when(bookingRepository.findByZoneIdAndStatusIn(privateZone.getId(),
+        List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE))).thenReturn(List.of(b3, b4));
+
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.extendBooking(3L, 2));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+    verify(extensionLogRepository, never()).save(any());
+  }
+
+  @Test
+  void getBookingDetail_returnsBookingAndHistory() {
+    Booking b3 = makeBooking(3L, privateZone, "Pham Gia Huy", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 17));
+    ExtensionLog log = new ExtensionLog();
+    log.setId(1L);
+    log.setBooking(b3);
+    log.setOldEndDate(LocalDate.of(2026, 12, 16));
+    log.setNewEndDate(LocalDate.of(2026, 12, 17));
+    log.setExtraDays(1);
+    log.setFee(300000);
+    log.setCreatedAt(LocalDate.of(2026, 12, 15));
+
+    when(bookingRepository.findById(3L)).thenReturn(Optional.of(b3));
+    when(extensionLogRepository.findByBookingIdOrderByIdAsc(3L)).thenReturn(List.of(log));
+
+    BookingDetailResult detail = bookingService.getBookingDetail(3L);
+
+    assertEquals(3L, detail.booking().getId());
+    assertEquals(1, detail.history().size());
+    assertEquals(300000, detail.history().get(0).getFee());
+  }
+
+  @Test
+  void getBookingDetail_notFoundThrows404() {
+    when(bookingRepository.findById(999L)).thenReturn(Optional.empty());
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.getBookingDetail(999L));
+    assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
   }
 }
