@@ -1,10 +1,10 @@
 # PHIẾU NỘP BÀI – HACKATHON 01
 
 - **Mã đề:** 13
-- **Họ và tên:**
-- **Lớp:**
-- **Link repository GitHub:**
-- **Hệ điều hành:** (Windows / macOS)
+- **Họ và tên:** Trần An Ninh
+- **Lớp:** HN-K24-CNTT3
+- **Link repository GitHub:** https://github.com/ninhpoh/HN-KS24-CNTT3_AIDD_Hackathon01-13
+- **Hệ điều hành:** Windows
 - **Phiên bản Java, Node.js:**
 
 ---
