@@ -1,6 +1,7 @@
 package com.deskhub.controller;
 
 import com.deskhub.dto.BookingDetailResult;
+import com.deskhub.dto.CheckoutBookingRequest;
 import com.deskhub.dto.CreateBookingRequest;
 import com.deskhub.dto.ExtendBookingRequest;
 import com.deskhub.dto.ExtendBookingResult;
@@ -51,5 +52,13 @@ public class BookingController {
       @RequestBody(required = false) ExtendBookingRequest request) {
     Integer extraDays = request == null ? null : request.parseExtraDays();
     return bookingService.extendBooking(id, extraDays);
+  }
+
+  @PostMapping("/{id}/checkout")
+  public Map<String, Booking> checkoutBooking(
+      @PathVariable Long id,
+      @RequestBody(required = false) CheckoutBookingRequest request) {
+    Boolean cardReturned = request == null ? null : request.parseCardReturned();
+    return Map.of("booking", bookingService.checkoutBooking(id, cardReturned));
   }
 }

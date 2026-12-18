@@ -173,4 +173,36 @@ class BookingControllerTest {
         .andExpect(jsonPath("$.booking.id").value(3))
         .andExpect(jsonPath("$.history[0].fee").value(300000));
   }
+
+  @Test
+  void checkoutBooking_returns200OnSuccessAnd400OnInvalidCardReturned() throws Exception {
+    Booking completed = new Booking();
+    completed.setId(5L);
+    completed.setStatus(BookingStatus.COMPLETED);
+    completed.setOverstayFee(100000);
+    completed.setRefundAmount(100000);
+
+    when(bookingService.checkoutBooking(5L, true)).thenReturn(completed);
+    when(bookingService.checkoutBooking(5L, null))
+        .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "Vui lòng chọn trạng thái trả thẻ (cardReturned)"));
+
+    mockMvc.perform(post("/api/bookings/5/checkout")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"cardReturned\": true}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.booking.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.booking.refundAmount").value(100000));
+
+    mockMvc.perform(post("/api/bookings/5/checkout")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("Vui lòng chọn trạng thái trả thẻ (cardReturned)"));
+
+    mockMvc.perform(post("/api/bookings/5/checkout")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"cardReturned\": \"true\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("Vui lòng chọn trạng thái trả thẻ (cardReturned)"));
+  }
 }

@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.deskhub.dto.BookingDetailResult;
 import com.deskhub.dto.ExtendBookingResult;
+import com.deskhub.dto.MonthlyReportResult;
 import com.deskhub.exception.ApiException;
 import com.deskhub.model.Booking;
 import com.deskhub.model.BookingStatus;
@@ -397,5 +398,139 @@ class BookingServiceTest {
     when(bookingRepository.findById(999L)).thenReturn(Optional.empty());
     ApiException ex = assertThrows(ApiException.class, () -> bookingService.getBookingDetail(999L));
     assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
+  }
+
+  @Test
+  void checkoutBooking_nullCardReturnedThrows400() {
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.checkoutBooking(5L, null));
+    assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+  }
+
+  @Test
+  void checkoutBooking_notFoundThrows404() {
+    when(bookingRepository.findById(999L)).thenReturn(Optional.empty());
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.checkoutBooking(999L, true));
+    assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
+  }
+
+  @Test
+  void checkoutBooking_nonActiveStatusThrows409() {
+    Booking reserved = makeBooking(1L, openZone, "Nguyen Minh Anh", BookingStatus.RESERVED,
+        LocalDate.of(2026, 12, 15), LocalDate.of(2026, 12, 19));
+    when(bookingRepository.findById(1L)).thenReturn(Optional.of(reserved));
+
+    ApiException ex = assertThrows(ApiException.class, () -> bookingService.checkoutBooking(1L, true));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+  }
+
+  @Test
+  void checkoutBooking_overdue1DayWithCardReturnedRefundsRemainingDeposit() {
+    Booking b5 = makeBooking(5L, openZone, "Vo Lan Chi", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 8), LocalDate.of(2026, 12, 14));
+    b5.setDeposit(200000);
+    when(bookingRepository.findById(5L)).thenReturn(Optional.of(b5));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    Booking completed = bookingService.checkoutBooking(5L, true);
+
+    assertEquals(BookingStatus.COMPLETED, completed.getStatus());
+    assertEquals(LocalDate.of(2026, 12, 15), completed.getCheckoutDate());
+    assertEquals(100000, completed.getOverstayFee());
+    assertEquals(0, completed.getCardFee());
+    assertEquals(100000, completed.getRefundAmount());
+    assertEquals(0, completed.getExtraCharge());
+  }
+
+  @Test
+  void checkoutBooking_overdue5DaysCappedAt3DaysAndLostCardChargesExtra() {
+    Booking b6 = makeBooking(6L, quietZone, "Hoang Duc Anh", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 10));
+    b6.setDeposit(500000);
+    when(bookingRepository.findById(6L)).thenReturn(Optional.of(b6));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    Booking completed = bookingService.checkoutBooking(6L, false);
+
+    // 5 days overdue -> capped at 3 * 180000 = 540000; cardFee = 200000; totalPenalty = 740000; deposit = 500000 -> extraCharge = 240000
+    assertEquals(BookingStatus.COMPLETED, completed.getStatus());
+    assertEquals(LocalDate.of(2026, 12, 15), completed.getCheckoutDate());
+    assertEquals(540000, completed.getOverstayFee());
+    assertEquals(200000, completed.getCardFee());
+    assertEquals(0, completed.getRefundAmount());
+    assertEquals(240000, completed.getExtraCharge());
+  }
+
+  @Test
+  void checkoutBooking_earlyCheckoutHasZeroOverstayAndFullRefund() {
+    Booking b10 = makeBooking(10L, openZone, "Ngo Bao Chau", BookingStatus.ACTIVE,
+        LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 20));
+    when(bookingRepository.findById(10L)).thenReturn(Optional.of(b10));
+    when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    Booking completed = bookingService.checkoutBooking(10L, true);
+
+    assertEquals(BookingStatus.COMPLETED, completed.getStatus());
+    assertEquals(0, completed.getOverstayFee());
+    assertEquals(0, completed.getCardFee());
+    assertEquals(200000, completed.getRefundAmount());
+    assertEquals(0, completed.getExtraCharge());
+  }
+
+  @Test
+  void getMonthlyReport_invalidOrMissingMonthThrows400() {
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.getMonthlyReport(null)).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.getMonthlyReport("")).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.getMonthlyReport("2026-13")).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.getMonthlyReport("2026-1")).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> bookingService.getMonthlyReport("abc")).getStatus());
+  }
+
+  @Test
+  void getMonthlyReport_aggregatesCompletedByCheckoutDateAndIncludesAllZoneTypes() {
+    Booking novOpen = makeBooking(15L, openZone, "Phan Ngoc Han", BookingStatus.COMPLETED,
+        LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 26));
+    novOpen.setBookingFee(480000);
+    novOpen.setExtensionFee(360000);
+    novOpen.setCardFee(200000);
+    novOpen.setCheckoutDate(LocalDate.of(2026, 11, 26));
+
+    Booking novPrivate = makeBooking(14L, privateZone, "Cao Minh Tri", BookingStatus.COMPLETED,
+        LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 14));
+    novPrivate.setBookingFee(1500000);
+    novPrivate.setOverstayFee(600000);
+    novPrivate.setCheckoutDate(LocalDate.of(2026, 11, 16));
+
+    Booking novCancelled = makeBooking(18L, quietZone, "Ha Thi Lan", BookingStatus.CANCELLED,
+        LocalDate.of(2026, 11, 25), LocalDate.of(2026, 11, 28));
+    novCancelled.setBookingFee(720000);
+
+    Booking decCompleted = makeBooking(16L, openZone, "Duong Thu Trang", BookingStatus.COMPLETED,
+        LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 5));
+    decCompleted.setBookingFee(500000);
+    decCompleted.setCheckoutDate(LocalDate.of(2026, 12, 5));
+
+    when(bookingRepository.findAllByOrderByIdAsc())
+        .thenReturn(List.of(novOpen, novPrivate, novCancelled, decCompleted));
+
+    MonthlyReportResult report = bookingService.getMonthlyReport("2026-11");
+
+    assertEquals("2026-11", report.month());
+    assertEquals(2, report.totalBookings());
+    assertEquals(3140000, report.totalRevenue());
+    assertEquals(3, report.byZoneType().size());
+    assertEquals(ZoneType.OPEN, report.byZoneType().get(0).zoneType());
+    assertEquals(1, report.byZoneType().get(0).bookingCount());
+    assertEquals(1040000, report.byZoneType().get(0).revenue());
+    assertEquals(ZoneType.QUIET, report.byZoneType().get(1).zoneType());
+    assertEquals(0, report.byZoneType().get(1).bookingCount());
+    assertEquals(0, report.byZoneType().get(1).revenue());
+    assertEquals(ZoneType.PRIVATE, report.byZoneType().get(2).zoneType());
+    assertEquals(1, report.byZoneType().get(2).bookingCount());
+    assertEquals(2100000, report.byZoneType().get(2).revenue());
   }
 }

@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   checkInBooking,
+  checkoutBooking,
   createBooking,
   extendBooking,
   fetchBookingDetail,
   fetchBookings,
   fetchHealth,
+  fetchMonthlyReport,
   fetchZones,
 } from "./api/bookingsApi";
 
@@ -51,19 +53,34 @@ export default function App() {
   const [extendTarget, setExtendTarget] = useState(null);
   const [extraDaysInput, setExtraDaysInput] = useState("1");
   const [detailData, setDetailData] = useState(null);
+  const [checkoutTarget, setCheckoutTarget] = useState(null);
+  const [cardReturned, setCardReturned] = useState(true);
+  const [checkoutResult, setCheckoutResult] = useState(null);
+  const [reportMonth, setReportMonth] = useState("");
+  const [monthlyReport, setMonthlyReport] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
       const [healthData, bookingsData] = await Promise.all([fetchHealth(), fetchBookings(nextFilters)]);
       setToday(healthData.today);
       setBookings(bookingsData.bookings);
+      return healthData.today;
     } catch (err) {
       setBanner({ type: "err", text: err.message });
+      return null;
     }
   }
 
   useEffect(() => {
-    refreshList();
+    refreshList().then((sysToday) => {
+      if (sysToday) {
+        const defaultMonth = sysToday.slice(0, 7);
+        setReportMonth(defaultMonth);
+        fetchMonthlyReport(defaultMonth)
+          .then((data) => setMonthlyReport(data))
+          .catch((err) => setBanner({ type: "err", text: err.message }));
+      }
+    });
     fetchZones()
       .then((data) => setZones(data.zones))
       .catch((err) => setBanner({ type: "err", text: err.message }));
@@ -126,6 +143,49 @@ export default function App() {
     try {
       const data = await fetchBookingDetail(id);
       setDetailData(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function openCheckoutForm(booking) {
+    setCheckoutTarget(booking);
+    setCardReturned(true);
+    setCheckoutResult(null);
+  }
+
+  async function handleCheckoutSubmit(event) {
+    event.preventDefault();
+    if (!checkoutTarget) return;
+    try {
+      const data = await checkoutBooking(checkoutTarget.id, cardReturned);
+      const b = data.booking;
+      setCheckoutResult(b);
+      setCheckoutTarget(null);
+      const summary =
+        b.extraCharge > 0
+          ? `Thu thêm: ${money(b.extraCharge)}`
+          : `Hoàn cọc: ${money(b.refundAmount)}`;
+      setBanner({
+        type: "ok",
+        text: `Đã trả chỗ đơn #${b.id} · Phạt quá hạn: ${money(b.overstayFee)} · Phí thẻ: ${money(b.cardFee)} · ${summary}`,
+      });
+      await refreshList();
+      if (reportMonth) {
+        fetchMonthlyReport(reportMonth)
+          .then((rep) => setMonthlyReport(rep))
+          .catch(() => {});
+      }
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleLoadReport(event) {
+    event.preventDefault();
+    try {
+      const data = await fetchMonthlyReport(reportMonth);
+      setMonthlyReport(data);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -208,6 +268,11 @@ export default function App() {
                         Gia hạn
                       </button>
                     )}
+                    {booking.status === "ACTIVE" && (
+                      <button type="button" onClick={() => openCheckoutForm(booking)}>
+                        Trả chỗ
+                      </button>
+                    )}
                     <button type="button" className="secondary" onClick={() => handleViewDetail(booking.id)}>
                       Chi tiết
                     </button>
@@ -249,6 +314,59 @@ export default function App() {
             </span>
             <button type="submit">Xác nhận gia hạn</button>
           </form>
+        </div>
+      )}
+
+      {checkoutTarget && (
+        <div className="card">
+          <div className="panel-header">
+            <h3>
+              Trả chỗ đơn #{checkoutTarget.id} · {checkoutTarget.customerName} ({checkoutTarget.zone?.name})
+            </h3>
+            <button type="button" className="secondary" onClick={() => setCheckoutTarget(null)}>
+              Đóng
+            </button>
+          </div>
+          <form className="inline-form" onSubmit={handleCheckoutSubmit}>
+            <label>
+              <input
+                type="radio"
+                name="cardReturned"
+                checked={cardReturned === true}
+                onChange={() => setCardReturned(true)}
+              />{" "}
+              Khách trả thẻ (0 VND)
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="cardReturned"
+                checked={cardReturned === false}
+                onChange={() => setCardReturned(false)}
+              />{" "}
+              Khách mất thẻ (200.000 VND)
+            </label>
+            <button type="submit">Xác nhận trả chỗ</button>
+          </form>
+        </div>
+      )}
+
+      {checkoutResult && (
+        <div className="card">
+          <div className="panel-header">
+            <h3>Kết quả trả chỗ đơn #{checkoutResult.id}</h3>
+            <button type="button" className="secondary" onClick={() => setCheckoutResult(null)}>
+              Đóng
+            </button>
+          </div>
+          <div className="detail-grid">
+            <div><strong>Ngày trả chỗ:</strong> {checkoutResult.checkoutDate}</div>
+            <div><strong>Phạt quá hạn:</strong> {money(checkoutResult.overstayFee)}</div>
+            <div><strong>Phí mất thẻ:</strong> {money(checkoutResult.cardFee)}</div>
+            <div><strong>Tiền cọc:</strong> {money(checkoutResult.deposit)}</div>
+            <div><strong>Hoàn cọc:</strong> {money(checkoutResult.refundAmount)}</div>
+            <div><strong>Thu thêm:</strong> {money(checkoutResult.extraCharge)}</div>
+          </div>
         </div>
       )}
 
@@ -294,6 +412,53 @@ export default function App() {
           )}
         </div>
       )}
+
+      <div className="card">
+        <div className="panel-header">
+          <h3>Báo cáo tháng</h3>
+          <form className="inline-form" onSubmit={handleLoadReport}>
+            <label>
+              Tháng{" "}
+              <input
+                type="month"
+                value={reportMonth}
+                onChange={(e) => setReportMonth(e.target.value)}
+              />
+            </label>
+            <button type="submit">Xem báo cáo</button>
+          </form>
+        </div>
+        {monthlyReport && (
+          <>
+            <div className="detail-grid">
+              <div><strong>Tháng:</strong> {monthlyReport.month}</div>
+              <div><strong>Tổng số đơn hoàn tất:</strong> {monthlyReport.totalBookings}</div>
+              <div><strong>Tổng doanh thu:</strong> {money(monthlyReport.totalRevenue)}</div>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Loại khu</th><th>Số đơn</th><th>Doanh thu</th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthlyReport.byZoneType.map((row) => (
+                  <tr key={row.zoneType}>
+                    <td>{row.zoneType}</td>
+                    <td>{row.bookingCount}</td>
+                    <td>{money(row.revenue)}</td>
+                  </tr>
+                ))}
+                <tr>
+                  <td><strong>Tổng cộng</strong></td>
+                  <td><strong>{monthlyReport.totalBookings}</strong></td>
+                  <td><strong>{money(monthlyReport.totalRevenue)}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </>
+        )}
+      </div>
     </div>
   );
 }
