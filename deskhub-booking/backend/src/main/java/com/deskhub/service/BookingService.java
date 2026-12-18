@@ -5,12 +5,14 @@ import com.deskhub.exception.ApiException;
 import com.deskhub.model.Booking;
 import com.deskhub.model.BookingStatus;
 import com.deskhub.model.Zone;
+import com.deskhub.model.ZoneType;
 import com.deskhub.repository.BookingRepository;
 import com.deskhub.repository.ZoneRepository;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -57,27 +59,35 @@ public class BookingService {
     return zoneRepository.findAllByOrderByIdAsc();
   }
 
-  public List<Booking> listBookings(String statusFilter, String keyword) {
+  public List<Booking> listBookings(String statusFilter, String zoneTypeFilter, String keyword) {
     BookingStatus status = null;
-    if (statusFilter != null && !statusFilter.isEmpty()) {
+    if (statusFilter != null && !statusFilter.trim().isEmpty()) {
       try {
-        status = BookingStatus.valueOf(statusFilter);
+        status = BookingStatus.valueOf(statusFilter.trim());
       } catch (IllegalArgumentException ex) {
-        throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid status filter");
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Trạng thái lọc không hợp lệ");
       }
     }
 
-    List<Booking> bookings = bookingRepository.findAllByOrderByIdAsc();
-    if (status != null) {
-      final BookingStatus targetStatus = status;
-      bookings = bookings.stream().filter(b -> b.getStatus() == targetStatus).toList();
+    ZoneType zoneType = null;
+    if (zoneTypeFilter != null && !zoneTypeFilter.trim().isEmpty()) {
+      try {
+        zoneType = ZoneType.valueOf(zoneTypeFilter.trim());
+      } catch (IllegalArgumentException ex) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Loại khu không hợp lệ");
+      }
     }
-    if (keyword != null && !keyword.isEmpty()) {
-      bookings = bookings.stream()
-          .filter(b -> b.getCustomerName().contains(keyword))
-          .toList();
-    }
-    return bookings;
+
+    String normalizedKeyword = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+    final BookingStatus targetStatus = status;
+    final ZoneType targetZoneType = zoneType;
+
+    return bookingRepository.findAllByOrderByIdAsc().stream()
+        .filter(b -> targetStatus == null || b.getStatus() == targetStatus)
+        .filter(b -> targetZoneType == null || (b.getZone() != null && b.getZone().getZoneType() == targetZoneType))
+        .filter(b -> normalizedKeyword.isEmpty()
+            || b.getCustomerName().toLowerCase(Locale.ROOT).contains(normalizedKeyword))
+        .toList();
   }
 
   /** True when on at least one day of the period every seat of the zone is held by another booking. */
@@ -128,6 +138,23 @@ public class BookingService {
     booking.setBookingFee(days * zone.getDailyRate());
     booking.setDeposit(zone.getDeposit());
     booking.setStatus(BookingStatus.RESERVED);
+    return bookingRepository.save(booking);
+  }
+
+  public Booking checkInBooking(Long bookingId) {
+    Booking booking = bookingRepository.findById(bookingId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Không tìm thấy đơn đặt chỗ"));
+
+    if (booking.getStatus() != BookingStatus.RESERVED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Chỉ đơn ở trạng thái Đã đặt mới được check-in");
+    }
+
+    LocalDate today = getToday();
+    if (today.isBefore(booking.getStartDate()) || today.isAfter(booking.getEndDate())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Ngày hiện tại không nằm trong thời gian thuê của đơn");
+    }
+
+    booking.setStatus(BookingStatus.ACTIVE);
     return bookingRepository.save(booking);
   }
 }
